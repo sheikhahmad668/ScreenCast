@@ -1,0 +1,10 @@
+{
+  "name": "@screencast/launcher",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "One-click local launcher: embedded PostgreSQL, API, admin, player and a single-port gateway",
+  "dependencies": {
+    "embedded-postgres": "16.16.0-beta.19"
+  }
+}

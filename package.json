@@ -1,0 +1,32 @@
+{
+  "name": "screencast-global-pro",
+  "private": true,
+  "version": "0.1.0",
+  "description": "ScreenCast Global Pro: remote screen management and online video broadcasting platform",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:packages": "pnpm --filter \"./packages/*\" run build",
+    "build": "pnpm build:packages && pnpm --filter \"./apps/*\" run build",
+    "db:generate": "pnpm --filter @screencast/database run generate",
+    "db:migrate": "pnpm --filter @screencast/database run migrate:deploy",
+    "db:migrate:dev": "pnpm --filter @screencast/database run migrate:dev",
+    "db:seed": "pnpm --filter @screencast/database run seed",
+    "dev:api": "pnpm --filter @screencast/backend-api run dev",
+    "dev:admin": "pnpm --filter @screencast/admin-web run dev",
+    "dev:player": "pnpm --filter @screencast/player-web run dev",
+    "test": "pnpm --filter \"./packages/*\" run test && pnpm --filter @screencast/backend-api run test",
+    "test:unit": "pnpm --filter \"./packages/*\" run test",
+    "test:api": "pnpm --filter @screencast/backend-api run test",
+    "test:load": "node tests/load/device-simulator.mjs",
+    "typecheck": "pnpm -r run typecheck"
+  },
+  "devDependencies": {
+    "@node-rs/argon2": "^2.2.2",
+    "pg": "^8.23.1",
+    "playwright-core": "^1.66.0",
+    "socket.io-client": "^4.8.4"
+  }
+}

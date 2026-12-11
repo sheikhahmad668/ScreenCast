@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ScreenCast Global Pro design tokens */
+@theme {
+  --color-brand: #2563eb;
+  --color-brand-600: #1d4ed8;
+  --color-indigo: #6366f1;
+  --color-cyan: #06b6d4;
+  --color-ink: #080d19;
+  --color-panel: #111827;
+  --color-snow: #f8fafc;
+  --color-ok: #22c55e;
+  --color-warn: #f59e0b;
+  --color-bad: #ef4444;
+  --font-sans: "Inter", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --radius-card: 14px;
+}
+
+:root {
+  --bg: #f4f6fb;
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --border: #e2e8f0;
+  --text: #0f172a;
+  --muted: #64748b;
+}
+.dark {
+  --bg: #080d19;
+  --surface: #111827;
+  --surface-2: #0f172a;
+  --border: #1f2a3d;
+  --text: #f8fafc;
+  --muted: #94a3b8;
+}
+
+html, body { background: var(--bg); color: var(--text); }
+body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+
+@utility surface { background: var(--surface); border: 1px solid var(--border); }
+@utility surface-2 { background: var(--surface-2); }
+@utility text-muted { color: var(--muted); }
+@utility border-line { border-color: var(--border); }
+
+.bg-grid {
+  background-image: linear-gradient(rgba(99,102,241,.08) 1px, transparent 1px), linear-gradient(90deg, rgba(99,102,241,.08) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+@keyframes pulse-dot { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+.animate-pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
+@keyframes dash { to { stroke-dashoffset: -40; } }
+.animate-dash { stroke-dasharray: 4 6; animation: dash 2.5s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .animate-dash, .animate-pulse-dot { animation: none; } }

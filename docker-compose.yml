@@ -1,0 +1,73 @@
+# Local / single-host deployment. Production should use managed PostgreSQL, Redis and
+# container hosting with TLS at the load balancer (see docs/DEPLOYMENT.md).
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: screencast
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-screencast}
+      POSTGRES_DB: screencast
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U screencast"], interval: 5s, retries: 10 }
+    ports: ["5432:5432"]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 10 }
+    ports: ["6379:6379"]
+
+  migrate:
+    build: { context: ., dockerfile: infrastructure/docker/api.Dockerfile }
+    working_dir: /app/packages/database
+    command: ["sh", "-c", "npx prisma migrate deploy && npx tsx prisma/seed.ts"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://screencast:${POSTGRES_PASSWORD:-screencast}@postgres:5432/screencast
+    depends_on: { postgres: { condition: service_healthy } }
+
+  api:
+    build: { context: ., dockerfile: infrastructure/docker/api.Dockerfile }
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://screencast:${POSTGRES_PASSWORD:-screencast}@postgres:5432/screencast
+      REDIS_URL: redis://redis:6379
+      TRUST_PROXY: "1"
+      # Scheduled jobs run in the worker; API replicas only serve requests and sockets.
+      SCHEDULER_ENABLED: "false"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  # Background worker: schedules, recurring occurrences, presence sweep, data retention.
+  # Leases in the job_leases table keep each job on a single replica if you run several.
+  worker:
+    build: { context: ., dockerfile: infrastructure/docker/api.Dockerfile }
+    command: ["node", "dist/worker.js"]
+    healthcheck: { disable: true }
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://screencast:${POSTGRES_PASSWORD:-screencast}@postgres:5432/screencast
+      REDIS_URL: redis://redis:6379
+      SCHEDULER_ENABLED: "true"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  admin:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/admin.Dockerfile
+      args: { NEXT_PUBLIC_API_URL: "${PUBLIC_URL:-http://localhost:8080}" }
+    environment:
+      API_INTERNAL_URL: http://api:4000
+    depends_on: [api]
+
+  gateway:
+    build: { context: ., dockerfile: infrastructure/docker/player.Dockerfile }
+    volumes: ["./infrastructure/docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    ports: ["8080:80"]
+    depends_on: [api, admin]
+
+volumes:
+  pgdata:

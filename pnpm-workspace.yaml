@@ -1,0 +1,16 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "tools/*"
+onlyBuiltDependencies:
+  - "@prisma/engines"
+  - "prisma"
+  - "@swc/core"
+  - "esbuild"
+  - "sharp"
+  - "@nestjs/core"
+  - "@embedded-postgres/windows-x64"
+  - "@embedded-postgres/linux-x64"
+  - "@embedded-postgres/linux-arm64"
+  - "@embedded-postgres/darwin-x64"
+  - "@embedded-postgres/darwin-arm64"

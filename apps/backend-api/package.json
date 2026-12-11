@@ -1,0 +1,80 @@
+{
+  "name": "@screencast/backend-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Modular NestJS backend: REST API (OpenAPI), realtime control-plane gateway, scheduler.",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput & node --watch dist/main.js",
+    "test": "jest --runInBand --forceExit",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "transform": {
+      "^.+\\.ts$": [
+        "@swc/jest",
+        {
+          "jsc": {
+            "parser": {
+              "syntax": "typescript",
+              "decorators": true
+            },
+            "transform": {
+              "legacyDecorator": true,
+              "decoratorMetadata": true
+            },
+            "target": "es2022"
+          }
+        }
+      ]
+    },
+    "testMatch": [
+      "<rootDir>/test/**/*.spec.ts",
+      "<rootDir>/src/**/*.spec.ts"
+    ],
+    "testTimeout": 30000,
+    "globalSetup": "<rootDir>/test/global-setup.ts"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.2.12",
+    "@nestjs/core": "^11.2.12",
+    "@nestjs/platform-express": "^11.2.12",
+    "@nestjs/platform-socket.io": "^11.2.12",
+    "@nestjs/swagger": "^11.4.8",
+    "@nestjs/throttler": "^6.8.0",
+    "@nestjs/websockets": "^11.2.12",
+    "@node-rs/argon2": "^2.2.2",
+    "@screencast/database": "workspace:*",
+    "@screencast/provider-adapters": "workspace:*",
+    "@screencast/shared-types": "workspace:*",
+    "@socket.io/redis-adapter": "^8.3.0",
+    "@socket.io/redis-emitter": "^5.1.0",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^17.4.2",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "redis": "^5.12.5",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "socket.io": "^4.8.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@swc/core": "^1.16.30",
+    "@swc/jest": "^0.2.39",
+    "@types/cookie-parser": "^1.4.10",
+    "@types/express": "^5.0.6",
+    "@types/jest": "^30.0.0",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.2.1",
+    "jest": "^30.5.2",
+    "pg": "^8.23.1",
+    "socket.io-client": "^4.8.4",
+    "supertest": "^7.3.2",
+    "typescript": "^5.9.3"
+  }
+}

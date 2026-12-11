@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars (not committed) and fill in.
+region                     = "eu-west-1"
+environment                = "prod"
+app_domain                 = "screens.example.com"
+alb_certificate_arn        = "arn:aws:acm:eu-west-1:123456789012:certificate/xxxxxxxx"
+cloudfront_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/xxxxxxxx"
+api_image                  = "123456789012.dkr.ecr.eu-west-1.amazonaws.com/screencast-api:GIT_SHA"
+admin_image                = "123456789012.dkr.ecr.eu-west-1.amazonaws.com/screencast-admin:GIT_SHA"
+alarm_email                = "ops@example.com"

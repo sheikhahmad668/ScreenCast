@@ -1,0 +1,49 @@
+groups:
+  - name: screencast
+    rules:
+      - alert: ApiInstanceDown
+        expr: up{job="screencast-api"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "API instance {{ $labels.instance }} is not answering /metrics"
+          description: "Screens on this instance reconnect to others; check ECS task health and logs."
+
+      - alert: IngestFlushErrors
+        expr: increase(scgp_ingest_errors_total[5m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Device telemetry writes are failing on {{ $labels.instance }}"
+          description: "Batched writes to PostgreSQL failed. Check database health, connections and logs."
+
+      - alert: IngestFlushSlow
+        expr: scgp_ingest_flush_ms{which="last"} > 2000
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Telemetry flushes take over 2 s on {{ $labels.instance }}"
+          description: "PostgreSQL is falling behind the fleet's reports. Check RDS CPU/IOPS and slow queries."
+
+      - alert: ScreensDroppedSharply
+        expr: (sum(scgp_device_sockets) / sum(scgp_device_sockets offset 10m)) < 0.8 and sum(scgp_device_sockets offset 10m) > 100
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Connected screens fell by more than 20% in 10 minutes"
+          description: "Possible network, load balancer or deployment problem. Compare per-instance socket counts."
+
+      - alert: SocketImbalance
+        expr: max(scgp_device_sockets) > 2 * avg(scgp_device_sockets) and avg(scgp_device_sockets) > 1000
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "One API instance holds more than twice the average number of screens"
+          description: "Common after a scale-out (existing sockets stay put). Consider a rolling restart of the busiest task."
+
+      - alert: ApiMemoryHigh
+        expr: process_resident_memory_bytes{job="screencast-api"} > 3.2e9
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "API instance {{ $labels.instance }} uses over 3.2 GB"
+          description: "Measured: about 0.9 GB per 16.5k screens. Scale out before memory limits are reached."

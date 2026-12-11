@@ -1,0 +1,12 @@
+**/node_modules
+**/.next
+**/dist
+**/coverage
+**/.env
+**/.env.*
+!.env.example
+packages/database/src/generated
+.git
+
+# One-click launcher state (local database, generated secrets, logs)
+.screencast-local/

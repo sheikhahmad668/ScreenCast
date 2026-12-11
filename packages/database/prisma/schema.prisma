@@ -1,0 +1,1014 @@
+// ScreenCast Global Pro - PostgreSQL schema (multi-tenant).
+// Conventions: UUID primary keys, snake_case table/column names, organization_id on every
+// tenant-owned row, created_at/updated_at timestamps, deleted_at for soft deletion.
+// No third-party video files are ever stored: only metadata, configuration and device reports.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum OrganizationStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum MemberStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+enum DeviceStatus {
+  ACTIVE
+  DEACTIVATED
+  REVOKED
+}
+
+enum ConnectionState {
+  ONLINE
+  OFFLINE
+}
+
+enum PlaybackState {
+  IDLE
+  LOADING
+  READY
+  PLAYING
+  PAUSED
+  BUFFERING
+  ENDED
+  ERROR
+}
+
+enum PairingStatus {
+  PENDING    // shown on the device, waiting for an administrator
+  REGISTERED // administrator entered the code; waiting for on-device approval
+  CLAIMED    // device approved and received its credential (terminal)
+  REJECTED   // device owner declined remote management (terminal)
+  EXPIRED    // terminal
+}
+
+enum EnrollmentMethod {
+  PAIRING_CODE
+  QR_CODE
+  ENROLLMENT_LINK
+  MANAGED
+}
+
+enum GroupKind {
+  COUNTRY
+  CITY
+  BUILDING
+  OFFICE
+  BRANCH
+  DEPARTMENT
+  FLOOR
+  DISPLAY_TYPE
+  CUSTOM
+}
+
+enum VideoProvider {
+  YOUTUBE
+  VIMEO
+  FACEBOOK
+  TIKTOK
+  INSTAGRAM
+  X
+  MP4
+  HLS
+  DASH
+}
+
+enum BroadcastStatus {
+  DRAFT
+  SCHEDULED
+  ACTIVE
+  PAUSED
+  COMPLETED
+  STOPPED
+  FAILED
+  CANCELLED
+}
+
+enum ConflictPolicy {
+  OVERRIDE_LOWER_PRIORITY
+  SKIP_BUSY_DEVICES
+}
+
+enum TargetState {
+  PENDING
+  OFFLINE
+  DELIVERED
+  PLAYING
+  PAUSED
+  BUFFERING
+  COMPLETED
+  FAILED
+  UNSUPPORTED
+  STOPPED
+  REMOVED
+}
+
+enum CommandType {
+  LOAD
+  PLAY
+  PAUSE
+  STOP
+  SEEK
+  SET_VOLUME
+  EMERGENCY_STOP
+  REVOKE
+}
+
+enum CommandScope {
+  DEVICE
+  BROADCAST
+  GROUP
+  ORGANIZATION
+}
+
+enum AckStatus {
+  RECEIVED
+  EXECUTED
+  REJECTED
+  FAILED
+}
+
+enum ScheduleRecurrence {
+  ONCE
+  DAILY
+  WEEKLY
+}
+
+enum NotificationSeverity {
+  INFO
+  SUCCESS
+  WARNING
+  ERROR
+}
+
+enum ActorType {
+  USER
+  DEVICE
+  API_KEY
+  SYSTEM
+}
+
+enum ProviderHealth {
+  OPERATIONAL
+  DEGRADED
+  DOWN
+  UNKNOWN
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
+
+enum BillingInterval {
+  MONTHLY
+  ANNUAL
+  CUSTOM
+}
+
+enum InvoiceStatus {
+  DRAFT
+  OPEN
+  PAID
+  VOID
+  UNCOLLECTIBLE
+}
+
+// ─────────────────────── Identity and tenancy ───────────────────────
+
+model User {
+  id               String    @id @default(uuid()) @db.Uuid
+  email            String    @unique @db.VarChar(254)
+  name             String    @db.VarChar(120)
+  passwordHash     String    @map("password_hash")
+  emailVerifiedAt  DateTime? @map("email_verified_at") @db.Timestamptz
+  mfaEnabled       Boolean   @default(false) @map("mfa_enabled")
+  mfaSecretEnc     String?   @map("mfa_secret_enc") // encrypted at application level
+  mfaPendingSecretEnc String? @map("mfa_pending_secret_enc") // set during enrolment, until the first code is verified
+  mfaRecoveryCodes String[]  @default([]) @map("mfa_recovery_codes") // HMAC hashes, single use
+  isSuperAdmin     Boolean   @default(false) @map("is_super_admin")
+  timezone         String    @default("UTC") @db.VarChar(64)
+  failedLoginCount Int       @default(0) @map("failed_login_count")
+  lockedUntil      DateTime? @map("locked_until") @db.Timestamptz
+  lastLoginAt      DateTime? @map("last_login_at") @db.Timestamptz
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt        DateTime? @map("deleted_at") @db.Timestamptz
+
+  memberships   OrganizationMember[] @relation("MemberUser")
+  sessions      UserSession[]
+  notifications Notification[]
+
+  @@map("users")
+}
+
+model Organization {
+  id        String             @id @default(uuid()) @db.Uuid
+  name      String             @db.VarChar(120)
+  slug      String             @unique @db.VarChar(80)
+  country   String?            @db.VarChar(80)
+  status    OrganizationStatus @default(ACTIVE)
+  createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime           @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt DateTime?          @map("deleted_at") @db.Timestamptz
+
+  members       OrganizationMember[]
+  settings      OrganizationSetting?
+  devices       Device[]
+  groups        DeviceGroup[]
+  tags          DeviceTag[]
+  videoSources  VideoSource[]
+  playlists     Playlist[]
+  broadcasts    Broadcast[]
+  schedules     Schedule[]
+  apiKeys       ApiKey[]
+  subscriptions Subscription[]
+  invoices      Invoice[]
+  pairingCodes  DevicePairingCode[]
+  roles         Role[]
+  invitations   UserInvitation[]
+
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  userId         String       @map("user_id") @db.Uuid
+  roleId         String       @map("role_id") @db.Uuid
+  status         MemberStatus @default(ACTIVE)
+  invitedById    String?      @map("invited_by_id") @db.Uuid
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation("MemberUser", fields: [userId], references: [id], onDelete: Cascade)
+  role         Role         @relation(fields: [roleId], references: [id])
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+  @@map("organization_members")
+}
+
+/// System roles have organization_id NULL; custom per-organization roles set it.
+model Role {
+  id             String   @id @default(uuid()) @db.Uuid
+  key            String   @db.VarChar(64)
+  name           String   @db.VarChar(120)
+  description    String?
+  isSystem       Boolean  @default(false) @map("is_system")
+  organizationId String?  @map("organization_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  organization Organization?        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  permissions  RolePermission[]
+  members      OrganizationMember[]
+
+  @@unique([organizationId, key])
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique @db.VarChar(64)
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String @id @default(uuid()) @db.Uuid
+  roleId       String @map("role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+/// Refresh-token sessions with rotation. Reuse of a rotated token revokes the whole family.
+model UserSession {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @map("user_id") @db.Uuid
+  familyId         String    @map("family_id") @db.Uuid
+  refreshTokenHash String    @unique @map("refresh_token_hash") @db.VarChar(64)
+  userAgent        String?   @map("user_agent") @db.VarChar(512)
+  ip               String?   @db.VarChar(64)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  lastUsedAt       DateTime? @map("last_used_at") @db.Timestamptz
+  expiresAt        DateTime  @map("expires_at") @db.Timestamptz
+  revokedAt        DateTime? @map("revoked_at") @db.Timestamptz
+  rotatedAt        DateTime? @map("rotated_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("user_sessions")
+}
+
+model ApiKey {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  name           String    @db.VarChar(120)
+  prefix         String    @db.VarChar(16)
+  keyHash        String    @unique @map("key_hash") @db.VarChar(64)
+  scopes         String[]
+  createdById    String?   @map("created_by_id") @db.Uuid
+  lastUsedAt     DateTime? @map("last_used_at") @db.Timestamptz
+  expiresAt      DateTime? @map("expires_at") @db.Timestamptz
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@map("api_keys")
+}
+
+// ───────────────────────── Device management ─────────────────────────
+
+model Device {
+  id               String           @id @default(uuid()) @db.Uuid
+  /// Global sequence; the human readable id SCR-00000001 is derived from it.
+  seq              Int              @unique @default(autoincrement())
+  organizationId   String           @map("organization_id") @db.Uuid
+  primaryGroupId   String?          @map("primary_group_id") @db.Uuid
+  name             String           @db.VarChar(120)
+  status           DeviceStatus     @default(ACTIVE)
+  enrollmentMethod EnrollmentMethod @default(PAIRING_CODE) @map("enrollment_method")
+  country          String?          @db.VarChar(80)
+  city             String?          @db.VarChar(80)
+  /// Administrator-provided location only. Never collected from the device without consent.
+  locationLabel    String?          @map("location_label") @db.VarChar(200)
+  latitude         Float?
+  longitude        Float?
+  deviceType       String?          @map("device_type") @db.VarChar(60)
+  os               String?          @db.VarChar(80)
+  userAgent        String?          @map("user_agent") @db.VarChar(512)
+  playerVersion    String?          @map("player_version") @db.VarChar(40)
+  softwareVersion  String?          @map("software_version") @db.VarChar(40)
+  resolution       String?          @db.VarChar(20)
+  orientation      String           @default("landscape") @db.VarChar(16)
+  approvedAt       DateTime?        @map("approved_at") @db.Timestamptz
+  registeredById   String?          @map("registered_by_id") @db.Uuid
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime         @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt        DateTime?        @map("deleted_at") @db.Timestamptz
+
+  organization     Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  primaryGroup     DeviceGroup?           @relation("PrimaryGroup", fields: [primaryGroupId], references: [id], onDelete: SetNull)
+  credentials      DeviceCredential[]
+  liveStatus       DeviceLiveStatus?
+  groupMemberships DeviceGroupMember[]
+  tagAssignments   DeviceTagAssignment[]
+  capabilities     DeviceCapability[]
+  healthReports    DeviceHealthReport[]
+  targets          BroadcastTarget[]
+  acknowledgements CommandAcknowledgement[]
+  playbackSessions PlaybackSession[]
+
+  @@index([organizationId, status])
+  @@index([organizationId, country, city])
+  @@index([organizationId, name])
+  @@map("devices")
+}
+
+/// Opaque bearer secret given to a device once at pairing; only its SHA-256 hash is stored.
+model DeviceCredential {
+  id         String    @id @default(uuid()) @db.Uuid
+  deviceId   String    @map("device_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash") @db.VarChar(64)
+  prefix     String    @db.VarChar(16)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  lastUsedAt DateTime? @map("last_used_at") @db.Timestamptz
+  expiresAt  DateTime? @map("expires_at") @db.Timestamptz
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId])
+  @@map("device_credentials")
+}
+
+/// One-time pairing codes. Single use, short-lived, codes stored only as hashes.
+model DevicePairingCode {
+  id              String           @id @default(uuid()) @db.Uuid
+  codeHash        String           @unique @map("code_hash") @db.VarChar(64)
+  claimSecretHash String           @map("claim_secret_hash") @db.VarChar(64)
+  status          PairingStatus    @default(PENDING)
+  method          EnrollmentMethod @default(PAIRING_CODE)
+  organizationId  String?          @map("organization_id") @db.Uuid
+  deviceId        String?          @unique @map("device_id") @db.Uuid
+  /// Self-reported device information (untrusted, display only).
+  deviceInfo      Json             @default("{}") @map("device_info")
+  registration    Json?            // administrator-entered name/location, applied on approval
+  registeredById  String?          @map("registered_by_id") @db.Uuid
+  requestIp       String?          @map("request_ip") @db.VarChar(64)
+  expiresAt       DateTime         @map("expires_at") @db.Timestamptz
+  registeredAt    DateTime?        @map("registered_at") @db.Timestamptz
+  consumedAt      DateTime?        @map("consumed_at") @db.Timestamptz
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([status, expiresAt])
+  @@map("device_pairing_codes")
+}
+
+/// Hot, frequently updated presence/playback state, kept apart from the device registry row.
+model DeviceLiveStatus {
+  deviceId           String          @id @map("device_id") @db.Uuid
+  organizationId     String          @map("organization_id") @db.Uuid
+  connection         ConnectionState @default(OFFLINE)
+  playbackState      PlaybackState   @default(IDLE) @map("playback_state")
+  currentBroadcastId String?         @map("current_broadcast_id") @db.Uuid
+  positionSeconds    Float?          @map("position_seconds")
+  volume             Int?
+  muted              Boolean?
+  /// Playlist position the player reports (null when not playing a playlist).
+  playlistIndex      Int?            @map("playlist_index")
+  /// True while the player shows the broadcast's fallback content.
+  fallbackActive     Boolean         @default(false) @map("fallback_active")
+  lastError          String?         @map("last_error") @db.VarChar(500)
+  lastErrorCode      String?         @map("last_error_code") @db.VarChar(40)
+  connectionQuality  String?         @map("connection_quality") @db.VarChar(16)
+  rttMs              Int?            @map("rtt_ms")
+  lastConnectedAt    DateTime?       @map("last_connected_at") @db.Timestamptz
+  lastDisconnectedAt DateTime?       @map("last_disconnected_at") @db.Timestamptz
+  lastHeartbeatAt    DateTime?       @map("last_heartbeat_at") @db.Timestamptz
+  /// Gateway instance holding the socket (for multi-instance operation).
+  gatewayInstance    String?         @map("gateway_instance") @db.VarChar(80)
+  updatedAt          DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, connection])
+  @@index([organizationId, playbackState])
+  @@index([connection, lastHeartbeatAt])
+  @@map("device_status")
+}
+
+model DeviceGroup {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  parentId       String?   @map("parent_id") @db.Uuid
+  name           String    @db.VarChar(120)
+  kind           GroupKind @default(CUSTOM)
+  description    String?
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz
+
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  parent         DeviceGroup?        @relation("GroupTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children       DeviceGroup[]       @relation("GroupTree")
+  members        DeviceGroupMember[]
+  primaryDevices Device[]            @relation("PrimaryGroup")
+
+  @@index([organizationId, parentId])
+  @@map("device_groups")
+}
+
+model DeviceGroupMember {
+  id        String   @id @default(uuid()) @db.Uuid
+  groupId   String   @map("group_id") @db.Uuid
+  deviceId  String   @map("device_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  group  DeviceGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  device Device      @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, deviceId])
+  @@index([deviceId])
+  @@map("device_group_members")
+}
+
+model DeviceTag {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  name           String   @db.VarChar(60)
+  color          String?  @db.VarChar(16)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  organization Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignments  DeviceTagAssignment[]
+
+  @@unique([organizationId, name])
+  @@map("device_tags")
+}
+
+model DeviceTagAssignment {
+  id        String   @id @default(uuid()) @db.Uuid
+  tagId     String   @map("tag_id") @db.Uuid
+  deviceId  String   @map("device_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  tag    DeviceTag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  device Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([tagId, deviceId])
+  @@index([deviceId])
+  @@map("device_tag_assignments")
+}
+
+model DeviceCapability {
+  id         String   @id @default(uuid()) @db.Uuid
+  deviceId   String   @map("device_id") @db.Uuid
+  key        String   @db.VarChar(60)
+  supported  Boolean
+  detail     Json?
+  reportedAt DateTime @default(now()) @map("reported_at") @db.Timestamptz
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, key])
+  @@map("device_capabilities")
+}
+
+/// Retention: 30 days (see docs/DATA_RETENTION.md).
+model DeviceHealthReport {
+  id             String   @id @default(uuid()) @db.Uuid
+  deviceId       String   @map("device_id") @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  rttMs          Int?     @map("rtt_ms")
+  playerVersion  String?  @map("player_version") @db.VarChar(40)
+  resolution     String?  @db.VarChar(20)
+  payload        Json?
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, createdAt])
+  @@index([organizationId, createdAt])
+  @@map("device_health_reports")
+}
+
+// ──────────────────── Video and broadcast management ────────────────────
+
+model VideoSource {
+  id              String        @id @default(uuid()) @db.Uuid
+  organizationId  String        @map("organization_id") @db.Uuid
+  provider        VideoProvider
+  providerVideoId String        @map("provider_video_id") @db.VarChar(512)
+  originalUrl     String        @map("original_url") @db.VarChar(2048)
+  canonicalUrl    String        @map("canonical_url") @db.VarChar(2048)
+  title           String?       @db.VarChar(500)
+  authorName      String?       @map("author_name") @db.VarChar(200)
+  thumbnailUrl    String?       @map("thumbnail_url") @db.VarChar(2048)
+  durationSeconds Int?          @map("duration_seconds")
+  isLive          Boolean       @default(false) @map("is_live")
+  embeddable      Boolean?
+  capabilities    Json          @default("{}")
+  validatedAt     DateTime?     @map("validated_at") @db.Timestamptz
+  createdById     String?       @map("created_by_id") @db.Uuid
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt       DateTime?     @map("deleted_at") @db.Timestamptz
+
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  broadcasts    Broadcast[]    @relation("BroadcastSource")
+  fallbacks     Broadcast[]    @relation("BroadcastFallback")
+  playlistItems PlaylistItem[]
+  schedules     Schedule[]     @relation("ScheduleSource")
+
+  @@unique([organizationId, provider, providerVideoId])
+  @@map("video_sources")
+}
+
+model Playlist {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  name           String    @db.VarChar(160)
+  description    String?
+  loop           Boolean   @default(true)
+  createdById    String?   @map("created_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  items        PlaylistItem[]
+  broadcasts   Broadcast[]
+  schedules    Schedule[]
+
+  @@index([organizationId])
+  @@map("playlists")
+}
+
+model PlaylistItem {
+  id              String   @id @default(uuid()) @db.Uuid
+  playlistId      String   @map("playlist_id") @db.Uuid
+  videoSourceId   String   @map("video_source_id") @db.Uuid
+  position        Int
+  durationSeconds Int?     @map("duration_seconds")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  playlist    Playlist    @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  videoSource VideoSource @relation(fields: [videoSourceId], references: [id], onDelete: Cascade)
+
+  @@unique([playlistId, position])
+  @@map("playlist_items")
+}
+
+model Broadcast {
+  id                    String          @id @default(uuid()) @db.Uuid
+  organizationId        String          @map("organization_id") @db.Uuid
+  name                  String          @db.VarChar(160)
+  description           String?
+  videoSourceId         String          @map("video_source_id") @db.Uuid
+  fallbackVideoSourceId String?         @map("fallback_video_source_id") @db.Uuid
+  playlistId            String?         @map("playlist_id") @db.Uuid
+  originScheduleId      String?         @map("origin_schedule_id") @db.Uuid
+  status                BroadcastStatus @default(DRAFT)
+  priority              Int             @default(50)
+  conflictPolicy        ConflictPolicy  @default(OVERRIDE_LOWER_PRIORITY) @map("conflict_policy")
+  config                Json            @default("{}")
+  isOrgWide             Boolean         @default(false) @map("is_org_wide")
+  scheduledStartAt      DateTime?       @map("scheduled_start_at") @db.Timestamptz
+  scheduledEndAt        DateTime?       @map("scheduled_end_at") @db.Timestamptz
+  startedAt             DateTime?       @map("started_at") @db.Timestamptz
+  endedAt               DateTime?       @map("ended_at") @db.Timestamptz
+  endReason             String?         @map("end_reason") @db.VarChar(200)
+  createdById           String?         @map("created_by_id") @db.Uuid
+  createdAt             DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt             DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+
+  organization  Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  videoSource   VideoSource        @relation("BroadcastSource", fields: [videoSourceId], references: [id])
+  fallback      VideoSource?       @relation("BroadcastFallback", fields: [fallbackVideoSourceId], references: [id])
+  playlist      Playlist?          @relation(fields: [playlistId], references: [id], onDelete: SetNull)
+  originSchedule Schedule?         @relation("ScheduleRuns", fields: [originScheduleId], references: [id], onDelete: SetNull)
+  targets       BroadcastTarget[]
+  commands      BroadcastCommand[]
+  sessions      PlaybackSession[]
+  scheduleLinks Schedule[]
+
+  @@index([organizationId, status])
+  @@index([status, scheduledStartAt])
+  @@index([status, scheduledEndAt])
+  @@map("broadcasts")
+}
+
+model BroadcastTarget {
+  id                  String      @id @default(uuid()) @db.Uuid
+  broadcastId         String      @map("broadcast_id") @db.Uuid
+  deviceId            String      @map("device_id") @db.Uuid
+  organizationId      String      @map("organization_id") @db.Uuid
+  state               TargetState @default(PENDING)
+  lastCommandId       String?     @map("last_command_id") @db.Uuid
+  deliveredAt         DateTime?   @map("delivered_at") @db.Timestamptz
+  playbackConfirmedAt DateTime?   @map("playback_confirmed_at") @db.Timestamptz
+  completedAt         DateTime?   @map("completed_at") @db.Timestamptz
+  lastErrorCode       String?     @map("last_error_code") @db.VarChar(40)
+  lastError           String?     @map("last_error") @db.VarChar(500)
+  createdAt           DateTime    @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime    @updatedAt @map("updated_at") @db.Timestamptz
+
+  broadcast Broadcast @relation(fields: [broadcastId], references: [id], onDelete: Cascade)
+  device    Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([broadcastId, deviceId])
+  @@index([broadcastId, state])
+  @@index([deviceId, state])
+  @@map("broadcast_targets")
+}
+
+/// One row per issued command (fan-out to many devices for broadcast scope). id == message id.
+model BroadcastCommand {
+  id             String       @id @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  broadcastId    String?      @map("broadcast_id") @db.Uuid
+  deviceId       String?      @map("device_id") @db.Uuid
+  scope          CommandScope
+  type           CommandType
+  payload        Json
+  correlationId  String       @map("correlation_id") @db.Uuid
+  issuedAt       DateTime     @map("issued_at") @db.Timestamptz
+  expiresAt      DateTime     @map("expires_at") @db.Timestamptz
+  issuedById     String?      @map("issued_by_id") @db.Uuid
+  recipientCount Int          @default(0) @map("recipient_count")
+  sentCount      Int          @default(0) @map("sent_count")
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  broadcast        Broadcast?               @relation(fields: [broadcastId], references: [id], onDelete: Cascade)
+  acknowledgements CommandAcknowledgement[]
+
+  @@index([organizationId, issuedAt])
+  @@index([broadcastId, issuedAt])
+  @@index([deviceId, issuedAt])
+  @@map("broadcast_commands")
+}
+
+model CommandAcknowledgement {
+  id             String    @id @default(uuid()) @db.Uuid
+  commandId      String    @map("command_id") @db.Uuid
+  deviceId       String    @map("device_id") @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  status         AckStatus
+  errorCode      String?   @map("error_code") @db.VarChar(40)
+  errorMessage   String?   @map("error_message") @db.VarChar(500)
+  latencyMs      Int?      @map("latency_ms")
+  deviceTime     DateTime? @map("device_time") @db.Timestamptz
+  receivedAt     DateTime  @default(now()) @map("received_at") @db.Timestamptz
+
+  command BroadcastCommand @relation(fields: [commandId], references: [id], onDelete: Cascade)
+  device  Device           @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([commandId, deviceId, status])
+  @@index([deviceId, receivedAt])
+  @@map("command_acknowledgements")
+}
+
+model PlaybackSession {
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @map("organization_id") @db.Uuid
+  deviceId        String    @map("device_id") @db.Uuid
+  broadcastId     String?   @map("broadcast_id") @db.Uuid
+  startedAt       DateTime  @default(now()) @map("started_at") @db.Timestamptz
+  endedAt         DateTime? @map("ended_at") @db.Timestamptz
+  endReason       String?   @map("end_reason") @db.VarChar(80)
+  playingSeconds  Int       @default(0) @map("playing_seconds")
+
+  device    Device          @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  broadcast Broadcast?      @relation(fields: [broadcastId], references: [id], onDelete: SetNull)
+  events    PlaybackEvent[]
+
+  @@index([deviceId, startedAt])
+  @@index([broadcastId])
+  @@map("playback_sessions")
+}
+
+/// Device-reported playback telemetry. NOT audience measurement. Retention: 90 days.
+model PlaybackEvent {
+  id              String        @id @default(uuid()) @db.Uuid
+  organizationId  String        @map("organization_id") @db.Uuid
+  deviceId        String        @map("device_id") @db.Uuid
+  broadcastId     String?       @map("broadcast_id") @db.Uuid
+  sessionId       String?       @map("session_id") @db.Uuid
+  state           PlaybackState
+  positionSeconds Float?        @map("position_seconds")
+  errorCode       String?       @map("error_code") @db.VarChar(40)
+  errorMessage    String?       @map("error_message") @db.VarChar(500)
+  deviceTime      DateTime?     @map("device_time") @db.Timestamptz
+  occurredAt      DateTime      @default(now()) @map("occurred_at") @db.Timestamptz
+
+  session PlaybackSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, occurredAt])
+  @@index([broadcastId, occurredAt])
+  @@index([deviceId, occurredAt])
+  @@map("playback_events")
+}
+
+model Schedule {
+  id             String             @id @default(uuid()) @db.Uuid
+  organizationId String             @map("organization_id") @db.Uuid
+  broadcastId    String?            @map("broadcast_id") @db.Uuid
+  name           String             @db.VarChar(160)
+  timezone       String             @default("UTC") @db.VarChar(64)
+  recurrence     ScheduleRecurrence @default(ONCE)
+  daysOfWeek     Int[]              @map("days_of_week")
+  startDate      DateTime           @map("start_date") @db.Date
+  endDate        DateTime?          @map("end_date") @db.Date
+  startTime      String             @map("start_time") @db.VarChar(5) // HH:mm in `timezone`
+  endTime        String?            @map("end_time") @db.VarChar(5)
+  priority       Int                @default(50)
+  active         Boolean            @default(true)
+  /// What to play: a single video or a playlist, plus optional fallback content.
+  videoSourceId  String?            @map("video_source_id") @db.Uuid
+  playlistId     String?            @map("playlist_id") @db.Uuid
+  fallbackVideoSourceId String?     @map("fallback_video_source_id") @db.Uuid
+  config         Json               @default("{}")
+  targetAll      Boolean            @default(false) @map("target_all")
+  /// Occurrence already started (e.g. "2026-12-11T09:00"), so each window runs once.
+  lastOccurrenceKey String?         @map("last_occurrence_key") @db.VarChar(40)
+  lastRunAt      DateTime?          @map("last_run_at") @db.Timestamptz
+  createdById    String?            @map("created_by_id") @db.Uuid
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz
+
+  organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  broadcast    Broadcast?           @relation(fields: [broadcastId], references: [id], onDelete: SetNull)
+  assignments  ScheduleAssignment[]
+  runs         Broadcast[]          @relation("ScheduleRuns")
+  videoSource  VideoSource?         @relation("ScheduleSource", fields: [videoSourceId], references: [id])
+  playlist     Playlist?            @relation(fields: [playlistId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, active])
+  @@map("schedules")
+}
+
+model ScheduleAssignment {
+  id         String   @id @default(uuid()) @db.Uuid
+  scheduleId String   @map("schedule_id") @db.Uuid
+  deviceId   String?  @map("device_id") @db.Uuid
+  groupId    String?  @map("group_id") @db.Uuid
+  tagId      String?  @map("tag_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  schedule Schedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+
+  @@index([scheduleId])
+  @@map("schedule_assignments")
+}
+
+// ───────────────────────────── Operations ─────────────────────────────
+
+model Notification {
+  id             String               @id @default(uuid()) @db.Uuid
+  organizationId String?              @map("organization_id") @db.Uuid
+  userId         String?              @map("user_id") @db.Uuid
+  type           String               @db.VarChar(60)
+  severity       NotificationSeverity @default(INFO)
+  title          String               @db.VarChar(200)
+  body           String?
+  data           Json?
+  readAt         DateTime?            @map("read_at") @db.Timestamptz
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+/// Append-only. Retention: 1 year default (configurable per plan).
+model AuditLog {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String?   @map("organization_id") @db.Uuid
+  actorType      ActorType @map("actor_type")
+  actorId        String?   @map("actor_id") @db.Uuid
+  actorLabel     String?   @map("actor_label") @db.VarChar(254)
+  action         String    @db.VarChar(80)
+  resourceType   String?   @map("resource_type") @db.VarChar(60)
+  resourceId     String?   @map("resource_id") @db.VarChar(64)
+  ip             String?   @db.VarChar(64)
+  userAgent      String?   @map("user_agent") @db.VarChar(512)
+  metadata       Json?
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([organizationId, createdAt])
+  @@index([resourceType, resourceId])
+  @@map("audit_logs")
+}
+
+model SystemError {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  source         String   @db.VarChar(80)
+  code           String?  @db.VarChar(80)
+  message        String
+  stack          String?
+  context        Json?
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([createdAt])
+  @@map("system_errors")
+}
+
+model ProviderStatus {
+  id            String         @id @default(uuid()) @db.Uuid
+  provider      VideoProvider  @unique
+  status        ProviderHealth @default(UNKNOWN)
+  detail        String?
+  lastCheckedAt DateTime?      @map("last_checked_at") @db.Timestamptz
+  updatedAt     DateTime       @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("provider_status")
+}
+
+model OrganizationSetting {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @unique @map("organization_id") @db.Uuid
+  timezone             String   @default("UTC") @db.VarChar(64)
+  requireDeviceConsent Boolean  @default(true) @map("require_device_consent")
+  defaultMuted         Boolean  @default(true) @map("default_muted")
+  allowedProviders     VideoProvider[] @default([YOUTUBE]) @map("allowed_providers")
+  commandTtlSeconds    Int      @default(60) @map("command_ttl_seconds")
+  data                 Json     @default("{}")
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("organization_settings")
+}
+
+model SubscriptionPlan {
+  id                String   @id @default(uuid()) @db.Uuid
+  key               String   @unique @db.VarChar(40)
+  name              String   @db.VarChar(80)
+  maxScreens        Int      @map("max_screens")
+  priceMonthlyCents Int?     @map("price_monthly_cents")
+  priceAnnualCents  Int?     @map("price_annual_cents")
+  currency          String   @default("USD") @db.VarChar(3)
+  requiresApproval  Boolean  @default(false) @map("requires_approval")
+  features          Json     @default("{}")
+  active            Boolean  @default(true)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  subscriptions Subscription[]
+
+  @@map("subscription_plans")
+}
+
+model Subscription {
+  id                     String             @id @default(uuid()) @db.Uuid
+  organizationId         String             @map("organization_id") @db.Uuid
+  planId                 String             @map("plan_id") @db.Uuid
+  status                 SubscriptionStatus @default(TRIALING)
+  billingInterval        BillingInterval    @default(MONTHLY) @map("billing_interval")
+  screenQuotaOverride    Int?               @map("screen_quota_override")
+  currentPeriodStart     DateTime?          @map("current_period_start") @db.Timestamptz
+  currentPeriodEnd       DateTime?          @map("current_period_end") @db.Timestamptz
+  externalCustomerId     String?            @map("external_customer_id") @db.VarChar(120)
+  externalSubscriptionId String?            @map("external_subscription_id") @db.VarChar(120)
+  cancelledAt            DateTime?          @map("cancelled_at") @db.Timestamptz
+  createdAt              DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt              DateTime           @updatedAt @map("updated_at") @db.Timestamptz
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  plan         SubscriptionPlan @relation(fields: [planId], references: [id])
+  invoices     Invoice[]
+
+  @@index([organizationId, status])
+  @@map("subscriptions")
+}
+
+model Invoice {
+  id                String        @id @default(uuid()) @db.Uuid
+  organizationId    String        @map("organization_id") @db.Uuid
+  subscriptionId    String?       @map("subscription_id") @db.Uuid
+  number            String        @unique @db.VarChar(40)
+  amountCents       Int           @map("amount_cents")
+  currency          String        @default("USD") @db.VarChar(3)
+  status            InvoiceStatus @default(DRAFT)
+  issuedAt          DateTime?     @map("issued_at") @db.Timestamptz
+  dueAt             DateTime?     @map("due_at") @db.Timestamptz
+  paidAt            DateTime?     @map("paid_at") @db.Timestamptz
+  externalInvoiceId String?       @map("external_invoice_id") @db.VarChar(120)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@map("invoices")
+}
+
+/// Team invitations. The token is shown once (as a link) and stored only as a hash.
+model UserInvitation {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  email          String    @db.VarChar(254)
+  roleId         String    @map("role_id") @db.Uuid
+  tokenHash      String    @unique @map("token_hash") @db.VarChar(64)
+  invitedById    String?   @map("invited_by_id") @db.Uuid
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz
+  acceptedAt     DateTime? @map("accepted_at") @db.Timestamptz
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, email])
+  @@map("user_invitations")
+}
+
+/// Leases for singleton background jobs (scheduler, retention) across API/worker replicas.
+model JobLease {
+  name      String   @id @db.VarChar(64)
+  holder    String   @db.VarChar(120)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz
+
+  @@map("job_leases")
+}
