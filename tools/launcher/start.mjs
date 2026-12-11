@@ -17,12 +17,13 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { convertIfNeeded, copyData } from './utf8-db.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const STATE = join(ROOT, '.screencast-local');
@@ -231,18 +232,26 @@ async function main() {
   const { default: EmbeddedPostgres } = await import('embedded-postgres');
   const pgDir = join(STATE, 'pgdata');
   const pgPort = await freePort();
+  let utf8Backup = null;
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
   pg = new EmbeddedPostgres({
     databaseDir: pgDir, port: pgPort, user: 'screencast', password: secrets.dbPassword,
     persistent: true, createPostgresUser: isRoot, authMethod: 'scram-sha-256',
+    // UTF-8 regardless of the system code page, so titles with emoji or non-Latin text can be stored.
+    initdbFlags: ['--encoding=UTF8', '--locale=C'],
     onLog: (m) => { try { writeFileSync(join(LOGS, 'postgres.log'), m, { flag: 'a' }); } catch { /* ignore */ } },
     onError: (m) => { try { writeFileSync(join(LOGS, 'postgres.log'), `[ERROR] ${m}\n`, { flag: 'a' }); } catch { /* ignore */ } },
   });
   await guarded('database', async () => {
     if (!existsSync(join(pgDir, 'PG_VERSION'))) await pg.initialise();
     await pg.start();
+    // A conversion whose copy did not finish last time is resumed from the recorded backup.
+    const pendingFile = join(STATE, 'utf8-pending.json');
+    utf8Backup = readJson(pendingFile, {}).backup ?? await convertIfNeeded({ root: ROOT, port: pgPort, password: secrets.dbPassword });
+    if (utf8Backup) writeFileSync(pendingFile, JSON.stringify({ backup: utf8Backup }));
     try { await pg.createDatabase('screencast'); } catch (e) { if (!/already exists/i.test(String(e?.message ?? e))) throw e; }
   });
+  if (utf8Backup) warn(`Database converted to UTF-8; the previous copy is kept as "${utf8Backup}"`);
   const DATABASE_URL = `postgresql://screencast:${encodeURIComponent(secrets.dbPassword)}@127.0.0.1:${pgPort}/screencast`;
   ok(`Database ready ${C.d(`(data in ${pgDir})`)}`);
 
@@ -275,6 +284,11 @@ async function main() {
   step('Preparing the database schema...');
   await guarded('migrate', async () => {
     await runPnpm('database migrations', ['--filter', '@screencast/database', 'run', 'migrate:deploy'], { env: { DATABASE_URL }, logName: 'migrate' });
+    if (utf8Backup) {
+      const n = await copyData({ root: ROOT, port: pgPort, password: secrets.dbPassword, backup: utf8Backup });
+      rmSync(join(STATE, 'utf8-pending.json'), { force: true });
+      ok(`Copied ${n} rows into the UTF-8 database`);
+    }
     await runPnpm('reference data', ['--filter', '@screencast/database', 'run', 'seed'], { env: { DATABASE_URL }, logName: 'seed' });
   });
   ok('Schema up to date (roles, permissions and plans seeded; no demo data)');

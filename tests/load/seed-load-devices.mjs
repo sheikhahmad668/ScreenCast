@@ -24,6 +24,16 @@ function placeholders(rows, width, suffix = '') {
     .join(',');
 }
 
+const CITIES = [
+  ['Pakistan', 'Lahore', 31.52, 74.36], ['Pakistan', 'Karachi', 24.86, 67.0], ['Pakistan', 'Islamabad', 33.68, 73.05],
+  ['United Arab Emirates', 'Dubai', 25.2, 55.27], ['Saudi Arabia', 'Riyadh', 24.71, 46.68], ['Turkey', 'Istanbul', 41.01, 28.98],
+  ['United Kingdom', 'London', 51.51, -0.13], ['Germany', 'Berlin', 52.52, 13.4], ['France', 'Paris', 48.86, 2.35],
+  ['United States', 'New York', 40.71, -74.01], ['United States', 'Los Angeles', 34.05, -118.24], ['Canada', 'Toronto', 43.65, -79.38],
+  ['Brazil', 'São Paulo', -23.55, -46.63], ['Nigeria', 'Lagos', 6.52, 3.38], ['Egypt', 'Cairo', 30.04, 31.24],
+  ['India', 'Mumbai', 19.08, 72.88], ['Japan', 'Tokyo', 35.68, 139.69], ['Singapore', 'Singapore', 1.35, 103.82],
+  ['Australia', 'Sydney', -33.87, 151.21], ['South Africa', 'Johannesburg', -26.2, 28.05],
+];
+
 const db = new pg.Client({ connectionString: DATABASE_URL });
 await db.connect();
 const orgId = randomUUID();
@@ -41,8 +51,12 @@ for (let i = 0; i < n; i += 1000) {
   const batch = [];
   for (let j = i; j < Math.min(n, i + 1000); j++) batch.push({ id: randomUUID(), token: `scd_${randomBytes(32).toString('base64url')}`, j });
   await db.query(
-    `INSERT INTO devices (id, organization_id, name, device_type, updated_at) VALUES ${placeholders(batch, 3, ",'load-sim',now()")}`,
-    batch.flatMap((d) => [d.id, orgId, `Load device ${d.j}`]),
+    `INSERT INTO devices (id, organization_id, name, country, city, latitude, longitude, device_type, updated_at) VALUES ${placeholders(batch, 7, ",'load-sim',now()")}`,
+    batch.flatMap((d) => {
+      // Spread screens over many cities (small jitter so map markers do not stack exactly).
+      const [country, city, lat, lng] = CITIES[d.j % CITIES.length];
+      return [d.id, orgId, `Load device ${d.j}`, country, city, lat + (Math.random() - 0.5) * 0.2, lng + (Math.random() - 0.5) * 0.2];
+    }),
   );
   await db.query(
     `INSERT INTO device_credentials (id, device_id, token_hash, prefix) VALUES ${placeholders(batch, 4)}`,

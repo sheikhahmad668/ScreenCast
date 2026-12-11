@@ -13,9 +13,11 @@
  *   4. reconnect storm (optional): every screen drops and reconnects; time until all are back
  *      online and re-synced with a fresh LOAD
  *   5. stop all: time until every screen received STOP
+ *      (or, with --play-seconds N: play N seconds, then every screen reports ENDED once and
+ *      switches off, like the real player's auto switch-off)
  *
  *   node tests/load/device-simulator.mjs --devices /tmp/load.json --api http://localhost:4000[,http://localhost:4001]
- *        [--workers 4] [--ramp 1000] [--storm] [--out result.json]
+ *        [--workers 4] [--ramp 1000] [--storm] [--play-seconds 20] [--out result.json] [--url https://youtu.be/...]
  */
 import { fork } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -36,7 +38,7 @@ async function main() {
   const ramp = Number(args.ramp ?? 1000);
   const N = seed.devices.length;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const totals = () => workers.reduce((t, w) => ({ connected: t.connected + w.s.connected, failed: t.failed + w.s.failed, retries: t.retries + (w.s.retries ?? 0), cmd: mergeCmd(t.cmd, w.s.cmd) }), { connected: 0, failed: 0, retries: 0, cmd: {} });
+  const totals = () => workers.reduce((t, w) => ({ connected: t.connected + w.s.connected, failed: t.failed + w.s.failed, retries: t.retries + (w.s.retries ?? 0), ended: t.ended + (w.s.ended ?? 0), rssMb: t.rssMb + (w.s.rssMb ?? 0), cmd: mergeCmd(t.cmd, w.s.cmd) }), { connected: 0, failed: 0, retries: 0, ended: 0, rssMb: 0, cmd: {} });
   const mergeCmd = (a, b) => {
     const out = { ...a };
     for (const [k, v] of Object.entries(b ?? {})) out[k] = { n: (out[k]?.n ?? 0) + v.n, last: Math.max(out[k]?.last ?? 0, v.last) };
@@ -113,7 +115,7 @@ async function main() {
   // 2. broadcast
   await resetAll();
   const b0 = Date.now();
-  const bc = await call('POST', '/broadcasts', { name: `[LOAD TEST] fan-out ${N}`, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', targets: { allDevices: true }, confirmOrgWide: true, contentAuthorized: true }, login.accessToken);
+  const bc = await call('POST', '/broadcasts', { name: `[LOAD TEST] fan-out ${N}`, url: args.url ?? 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', targets: { allDevices: true }, confirmOrgWide: true, contentAuthorized: true }, login.accessToken);
   result.broadcastApiMs = Date.now() - b0;
   if (!bc.id) throw new Error(`broadcast failed: ${JSON.stringify(bc)}`);
   const load = await waitCmd('LOAD', t.connected, b0, 180_000);
@@ -156,6 +158,43 @@ async function main() {
     result.stormResynced = resync.n;
     result.stormSeconds = +(resync.lastMs / 1000).toFixed(1);
     console.log(`reconnect storm: ${after.connected} back online, ${resync.n} re-synced with a fresh LOAD in ${result.stormSeconds}s`);
+  }
+
+  // 5a. play once, then end and switch off (--play-seconds N): every screen reports ENDED once
+  //     and disconnects, like the real player's auto switch-off.
+  if (args['play-seconds']) {
+    const secs = Number(args['play-seconds']);
+    console.log(`playing for ${secs}s, then every screen reports ENDED and switches off...`);
+    await sleep(secs * 1000);
+    const e0 = Date.now();
+    broadcastAll({ type: 'end' });
+    let s = await refresh();
+    while ((s.ended ?? 0) < t.connected && Date.now() - e0 < 300_000) {
+      await sleep(500);
+      s = await refresh();
+    }
+    result.ended = s.ended ?? 0;
+    result.endSeconds = +((Date.now() - e0) / 1000).toFixed(1);
+    // Server view: how many screens of this org are still online after the switch-off.
+    let online = -1;
+    while (Date.now() - e0 < 300_000) {
+      online = (await call('GET', '/devices?pageSize=1&connection=ONLINE', undefined, login.accessToken)).total ?? -1;
+      if (online === 0) break;
+      await sleep(1000);
+    }
+    result.serverOnlineAfterSwitchOff = online;
+    result.switchOffSeconds = +((Date.now() - e0) / 1000).toFixed(1);
+    const st = (await call('GET', `/broadcasts/${bc.id}/status`, undefined, login.accessToken)).summary;
+    result.broadcastSummaryAfterEnd = st;
+    console.log(`end: ${result.ended}/${t.connected} reported ENDED and switched off in ${result.endSeconds}s; server shows ${online} online after ${result.switchOffSeconds}s`);
+    const health = await call('GET', '/system/health/details', undefined, login.accessToken);
+    result.serverIngest = health.realtime?.ingest;
+    result.serverMemory = health.memory;
+    console.log(JSON.stringify(result));
+    if (args.out) writeFileSync(args.out, JSON.stringify(result, null, 2));
+    broadcastAll({ type: 'close' });
+    await sleep(1500);
+    process.exit(0);
   }
 
   // 5. stop
@@ -211,6 +250,7 @@ async function worker() {
       e.last = Date.now();
       s.emit('ack', { messageId: c.messageId, status: 'RECEIVED' });
       s.emit('ack', { messageId: c.messageId, status: 'EXECUTED' });
+      if (c.broadcastId) s.__bid = c.broadcastId;
       const state = { LOAD: 'PLAYING', PLAY: 'PLAYING', PAUSE: 'PAUSED', STOP: 'IDLE', EMERGENCY_STOP: 'IDLE' }[c.type];
       if (state) s.emit('state', { state, broadcastId: state === 'IDLE' ? undefined : c.broadcastId, positionSeconds: 0 });
     });
@@ -232,7 +272,24 @@ async function worker() {
   process.on('message', async (m) => {
     if (m.type === 'init') cfg = m;
     if (m.type === 'connect') await connectAll(cfg.devices);
-    if (m.type === 'report') process.send({ type: 'stats', stats, seq: m.seq });
+    if (m.type === 'report') {
+      stats.rssMb = Math.round(process.memoryUsage().rss / 1e6);
+      process.send({ type: 'stats', stats, seq: m.seq });
+    }
+    if (m.type === 'end') {
+      // Video finished once: report ENDED, then switch the screen off (disconnect).
+      stats.ended ??= 0;
+      for (const s of sockets) {
+        if (!s?.connected) continue;
+        s.emit('state', { state: 'ENDED', broadcastId: s.__bid, positionSeconds: 0 });
+        stats.ended++;
+      }
+      await sleep(2000); // let the ENDED reports flush before disconnecting
+      for (const s of sockets) {
+        clearTimeout(s?.__hb);
+        s?.close();
+      }
+    }
     if (m.type === 'reset') stats.cmd = {};
     if (m.type === 'storm') {
       for (const s of sockets) {
